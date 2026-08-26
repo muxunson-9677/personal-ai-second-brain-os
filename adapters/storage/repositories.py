@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Generic, TypeVar
 from uuid import uuid4
 
+from filelock import FileLock
 from core.domain.audit import AuditAction, AuditEvent, AuditOutcome
 from core.domain.common import DomainObject, Provenance, utc_now
 from core.domain.ids import new_id
@@ -14,6 +15,7 @@ from core.ports.repositories import AuditRepository
 
 from .atomic import atomic_write_text
 from .layout import CanonicalLayout
+from .locking import canonical_lock
 from .serialization import deserialize_model, semantic_hash, serialize_model
 
 ModelT = TypeVar("ModelT", bound=DomainObject)
@@ -60,13 +62,35 @@ class YamlFileRepository(Generic[ModelT]):
         audit_repository: AuditRepository,
         *,
         clock: Callable[[], datetime] = utc_now,
+        mutation_lock: FileLock | None = None,
     ) -> None:
         self.model_type = model_type
         self.layout = layout
         self.audit_repository = audit_repository
         self.clock = clock
+        self._lock = mutation_lock or canonical_lock(layout.brain_root)
+
+    @property
+    def mutation_lock(self) -> FileLock:
+        return self._lock
 
     def create(
+        self,
+        item: ModelT,
+        *,
+        actor: str,
+        reason: str,
+        correlation_id: str | None = None,
+    ) -> ModelT:
+        with self._lock:
+            return self._create_unlocked(
+                item,
+                actor=actor,
+                reason=reason,
+                correlation_id=correlation_id,
+            )
+
+    def _create_unlocked(
         self,
         item: ModelT,
         *,
@@ -142,6 +166,22 @@ class YamlFileRepository(Generic[ModelT]):
         reason: str,
         correlation_id: str | None = None,
     ) -> ModelT:
+        with self._lock:
+            return self._update_unlocked(
+                item,
+                actor=actor,
+                reason=reason,
+                correlation_id=correlation_id,
+            )
+
+    def _update_unlocked(
+        self,
+        item: ModelT,
+        *,
+        actor: str,
+        reason: str,
+        correlation_id: str | None = None,
+    ) -> ModelT:
         current = self.get(item.id)
         if item.version != current.version + 1:
             raise VersionConflictError(
@@ -169,6 +209,24 @@ class YamlFileRepository(Generic[ModelT]):
         return [self._read(path) for path in versioned_paths]
 
     def restore(
+        self,
+        object_id: str,
+        version: int,
+        *,
+        actor: str,
+        reason: str,
+        correlation_id: str | None = None,
+    ) -> ModelT:
+        with self._lock:
+            return self._restore_unlocked(
+                object_id,
+                version,
+                actor=actor,
+                reason=reason,
+                correlation_id=correlation_id,
+            )
+
+    def _restore_unlocked(
         self,
         object_id: str,
         version: int,

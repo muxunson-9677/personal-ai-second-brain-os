@@ -2,17 +2,31 @@ import hashlib
 import re
 from pathlib import Path
 
+from filelock import FileLock
+
 from adapters.storage.atomic import atomic_write_bytes
+from adapters.storage.locking import canonical_lock
 from core.ports.ingestion import RawArtifact
 
 _SAFE_CATEGORY = re.compile(r"^[a-z0-9_-]+$")
 
 
 class FileRawStore:
-    def __init__(self, brain_root: Path) -> None:
+    def __init__(
+        self, brain_root: Path, *, mutation_lock: FileLock | None = None
+    ) -> None:
         self.brain_root = brain_root
+        self._lock = mutation_lock or canonical_lock(brain_root)
 
     def capture(
+        self, content: bytes, *, original_name: str, category: str
+    ) -> RawArtifact:
+        with self._lock:
+            return self._capture_unlocked(
+                content, original_name=original_name, category=category
+            )
+
+    def _capture_unlocked(
         self, content: bytes, *, original_name: str, category: str
     ) -> RawArtifact:
         if not _SAFE_CATEGORY.fullmatch(category):

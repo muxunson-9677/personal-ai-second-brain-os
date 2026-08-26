@@ -87,7 +87,9 @@ def test_required_api_contract_uses_real_persisted_services(tmp_path: Path) -> N
         assert ask.json()["status"] == "available"
 
         assert client.get("/api/capabilities").json() == []
-        assert client.get("/api/health").json()["status"] == "pending"
+        health = client.get("/api/health").json()
+        assert health["status"] == "healthy"
+        assert health["counts"]["issues"] == 0
         assert len(client.get("/api/audit").json()) > 0
         assert client.get("/api/inbox").json() == []
         assert len(client.get("/api/knowledge").json()) == 1

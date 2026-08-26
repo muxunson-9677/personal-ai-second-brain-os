@@ -93,6 +93,7 @@ def test_success_feedback_persists_observed_experience_without_fake_capability(
         actual="Only allowlisted files changed and tests passed",
         lesson="Keep the file allowlist",
         evidence=["pytest:passed", "diff-scope:passed"],
+        verification_status="passed",
         actor="user",
     )
 

@@ -1,35 +1,47 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable, TypeVar
+from uuid import uuid4
 
 from pydantic import BaseModel
+from sqlalchemy.exc import DatabaseError
 
 from adapters.agents.manual import ManualHandoffAdapter
+from adapters.index.recovery import open_recovering_projection, recover_projection
 from adapters.index.projected_repository import ProjectedRepository
-from adapters.index.sqlite import SQLiteProjection
+from adapters.operations.health import FileHealthProbe
+from adapters.operations.logging import JsonlOperationalLogger, NullOperationalLogger
 from adapters.storage.audit import JsonlAuditRepository
 from adapters.storage.capability_packages import FileSkillPackageStore
 from adapters.storage.layout import CanonicalLayout
+from adapters.storage.locking import canonical_lock
 from adapters.storage.raw import FileRawStore
+from adapters.storage.reflection import FileReflectionStore
 from adapters.storage.repositories import YamlFileRepository
 from adapters.storage.staging import FileStagingStore
 from core.domain.capability import Capability, PreventionRule, RuleSeverity, Skill, SOP
 from core.domain.curation import CuratorDecision
 from core.domain.experience import Decision, Experience
+from core.domain.health import HealthIssue, HealthSeverity
 from core.domain.knowledge import Knowledge
-from core.domain.project import Project, RiskLevel, Task
+from core.domain.project import Project, RiskLevel, Task, TaskStatus
 from core.domain.runtime import ContextPack, Job, ToolDefinition
 from core.domain.source import Source
+from core.ports.logging import LogChannel
 from core.services.capabilities import CapabilityService
 from core.services.curation import CurationService
 from core.services.feedback import DecisionService, FeedbackService
-from core.services.ingestion import IngestionService
+from core.services.health import HealthService
+from core.services.ingestion import IngestionFailedError, IngestionService
 from core.services.projects import ProjectService
+from core.services.reflection import ReflectionService
 from core.services.runtime import ContextCompiler, TaskRuntime
 from parsers.pdf import PDFParser
 from parsers.registry import ParserRegistry
 from parsers.text import MarkdownParser, TextParser
+
+ResultT = TypeVar("ResultT")
 
 
 def _json(value: Any) -> Any:
@@ -47,43 +59,89 @@ class BrainApplication:
         self.root = root.resolve()
         self.brain_root = self.root / "brain"
         self.layout = CanonicalLayout(self.brain_root)
+        self._mutation_lock = canonical_lock(self.brain_root)
         self.audit_repository = JsonlAuditRepository(
             self.brain_root / "99_system" / "audit"
         )
-        self.projection = SQLiteProjection(self.root / "data" / "brain.sqlite")
+        startup_issues: list[HealthIssue] = []
+        try:
+            self.operational_logger = JsonlOperationalLogger(
+                self.root / "data" / "logs"
+            )
+        except OSError as error:
+            self.operational_logger = NullOperationalLogger()
+            startup_issues.append(
+                HealthIssue(
+                    kind="operational_logging_unavailable",
+                    severity=HealthSeverity.WARNING,
+                    detail=(
+                        "operational logger could not initialize; canonical work remains "
+                        f"available: {type(error).__name__}"
+                    ),
+                )
+            )
+        database_path = self.root / "data" / "brain.sqlite"
+        with self._mutation_lock:
+            self.projection, recovered_paths = open_recovering_projection(database_path)
 
-        def repository(model):
-            canonical = YamlFileRepository(model, self.layout, self.audit_repository)
-            return ProjectedRepository(canonical, self.projection)
+            def canonical_repository(model):
+                return YamlFileRepository(
+                    model,
+                    self.layout,
+                    self.audit_repository,
+                    mutation_lock=self._mutation_lock,
+                )
 
-        self.repositories = {
-            "source": repository(Source),
-            "knowledge": repository(Knowledge),
-            "experience": repository(Experience),
-            "decision": repository(Decision),
-            "rule": repository(PreventionRule),
-            "sop": repository(SOP),
-            "skill": repository(Skill),
-            "capability": repository(Capability),
-            "project": repository(Project),
-            "task": repository(Task),
-            "context": repository(ContextPack),
-            "job": repository(Job),
-            "tool": repository(ToolDefinition),
-        }
-        canonical_items = [
-            item
-            for repository_instance in self.repositories.values()
-            for item in repository_instance.list()
-        ]
-        if self.projection.check_consistency(canonical_items):
-            self.projection.rebuild(canonical_items)
+            canonical_repositories = {
+                "source": canonical_repository(Source),
+                "knowledge": canonical_repository(Knowledge),
+                "experience": canonical_repository(Experience),
+                "decision": canonical_repository(Decision),
+                "rule": canonical_repository(PreventionRule),
+                "sop": canonical_repository(SOP),
+                "skill": canonical_repository(Skill),
+                "capability": canonical_repository(Capability),
+                "project": canonical_repository(Project),
+                "task": canonical_repository(Task),
+                "context": canonical_repository(ContextPack),
+                "job": canonical_repository(Job),
+                "tool": canonical_repository(ToolDefinition),
+            }
+            canonical_items = []
+            canonical_load_failed = False
+            for repository_instance in canonical_repositories.values():
+                try:
+                    canonical_items.extend(repository_instance.list())
+                except Exception:
+                    canonical_load_failed = True
+            if not canonical_load_failed:
+                try:
+                    projection_issues = self.projection.check_consistency(canonical_items)
+                except DatabaseError:
+                    self.projection, additionally_recovered = recover_projection(
+                        self.projection, database_path
+                    )
+                    recovered_paths.extend(additionally_recovered)
+                    projection_issues = ["projection recovered"]
+                if projection_issues:
+                    self.projection.rebuild(canonical_items)
+            self.repositories = {
+                name: ProjectedRepository(repository, self.projection)
+                for name, repository in canonical_repositories.items()
+            }
 
-        self.staging_store = FileStagingStore(self.brain_root)
+        self.staging_store = FileStagingStore(
+            self.brain_root, mutation_lock=self._mutation_lock
+        )
+        self.reflection_store = FileReflectionStore(
+            self.brain_root, mutation_lock=self._mutation_lock
+        )
         self.ingestion_service = IngestionService(
             source_repository=self.repositories["source"],
             job_repository=self.repositories["job"],
-            raw_store=FileRawStore(self.brain_root),
+            raw_store=FileRawStore(
+                self.brain_root, mutation_lock=self._mutation_lock
+            ),
             staging_store=self.staging_store,
             parser_registry=ParserRegistry([MarkdownParser(), TextParser(), PDFParser()]),
         )
@@ -116,6 +174,21 @@ class BrainApplication:
             experience_repository=self.repositories["experience"],
             rule_repository=self.repositories["rule"],
         )
+        self.reflection_service = ReflectionService(
+            task_repository=self.repositories["task"],
+            capability_repository=self.repositories["capability"],
+            sop_repository=self.repositories["sop"],
+            store=self.reflection_store,
+        )
+        with self._mutation_lock:
+            try:
+                recoverable_experiences = self.repositories["experience"].list()
+            except Exception:
+                reflection_recovery_failures = []
+            else:
+                reflection_recovery_failures = (
+                    self.reflection_service.recover_incomplete(recoverable_experiences)
+                )
         self.decision_service = DecisionService(
             decision_repository=self.repositories["decision"]
         )
@@ -134,18 +207,74 @@ class BrainApplication:
         self.handoff_adapter = ManualHandoffAdapter(
             self.brain_root / "09_outputs"
         )
+        self.health_service = HealthService(
+            repositories=self.repositories,
+            index=self.projection,
+            probe=FileHealthProbe(self.brain_root),
+            audit_repository=self.audit_repository,
+            initial_issues=[
+                *startup_issues,
+                *(
+                    [
+                    HealthIssue(
+                        kind="projection_recovered",
+                        severity=HealthSeverity.WARNING,
+                        detail=(
+                            "corrupt rebuildable projection was quarantined and rebuilt: "
+                            + ", ".join(path.name for path in recovered_paths)
+                        ),
+                    )
+                    ]
+                    if recovered_paths
+                    else []
+                ),
+                *(
+                    [
+                        HealthIssue(
+                            kind="reflection_recovery_failed",
+                            severity=HealthSeverity.ERROR,
+                            object_id=experience_id,
+                            detail="missing reflection could not be recovered at startup",
+                        )
+                        for experience_id in reflection_recovery_failures
+                    ]
+                ),
+            ],
+        )
 
     def ingest(self, location: str, *, kind: str, promote: bool = False) -> dict[str, Any]:
-        if kind == "file":
-            result = self.ingestion_service.ingest_file(Path(location))
-        elif kind == "folder":
-            result = self.ingestion_service.ingest_folder(Path(location))
-        elif kind == "repository":
-            result = self.ingestion_service.ingest_repository(Path(location))
-        elif kind == "url":
-            result = self.ingestion_service.ingest_url(location)
-        else:
-            raise ValueError(f"unsupported ingestion kind: {kind}")
+        return self._run_operation(
+            "ingest",
+            {"location": location, "kind": kind, "promote": promote},
+            lambda: self._ingest(location, kind=kind, promote=promote),
+        )
+
+    def _ingest(self, location: str, *, kind: str, promote: bool) -> dict[str, Any]:
+        try:
+            if kind == "file":
+                result = self.ingestion_service.ingest_file(Path(location))
+            elif kind == "folder":
+                result = self.ingestion_service.ingest_folder(Path(location))
+            elif kind == "repository":
+                result = self.ingestion_service.ingest_repository(Path(location))
+            elif kind == "url":
+                result = self.ingestion_service.ingest_url(location)
+            else:
+                raise ValueError(f"unsupported ingestion kind: {kind}")
+        except IngestionFailedError as error:
+            job = _json(self.repositories["job"].get(error.job_id))
+            self._log_operational(
+                LogChannel.JOB,
+                "ingestion",
+                {
+                    "job_id": job["id"],
+                    "source_id": job["source_id"],
+                    "state": job["state"],
+                    "retryable": job["retryable"],
+                },
+                correlation_id=f"job-{job['id']}",
+            )
+            raise
         output = _json(result)
         output["curation"] = []
         if promote:
@@ -157,6 +286,17 @@ class BrainApplication:
                     reason="explicit promote requested at ingestion",
                 )
                 output["curation"].append(_json(outcome))
+        self._log_operational(
+            LogChannel.JOB,
+            "ingestion",
+            {
+                "job_id": output["job_id"],
+                "source_id": output["source_id"],
+                "state": output["status"],
+                "deduplicated": output["deduplicated"],
+            },
+            correlation_id=f"job-{output['job_id']}",
+        )
         return output
 
     def curate(
@@ -168,6 +308,35 @@ class BrainApplication:
         reason: str,
         conflict: bool = False,
     ) -> dict[str, Any]:
+        with self._mutation_lock:
+            return self._curate_locked(
+                candidate_id,
+                decision=decision,
+                target_id=target_id,
+                reason=reason,
+                conflict=conflict,
+            )
+
+    def _curate_locked(
+        self,
+        candidate_id: str,
+        *,
+        decision: CuratorDecision,
+        target_id: str | None,
+        reason: str,
+        conflict: bool = False,
+    ) -> dict[str, Any]:
+        if candidate_id.startswith("reflection_"):
+            if target_id is not None or conflict:
+                raise ValueError("reflection curation does not accept target or conflict")
+            return _json(
+                self.reflection_service.resolve(
+                    candidate_id,
+                    decision,
+                    actor="user",
+                    reason=reason,
+                )
+            )
         return _json(
             self.curation_service.apply(
                 candidate_id,
@@ -253,8 +422,41 @@ class BrainApplication:
         return {"task": _json(task), "context": _json(context)}
 
     def feedback(self, *, kind: str, **fields) -> dict[str, Any]:
+        return self._run_operation(
+            "feedback",
+            {
+                "kind": kind,
+                "project_id": fields.get("project_id"),
+                "task_id": fields.get("task_id"),
+            },
+            lambda: self._feedback(kind=kind, **fields),
+        )
+
+    def _feedback(self, *, kind: str, **fields) -> dict[str, Any]:
+        with self._mutation_lock:
+            return self._feedback_locked(kind=kind, **fields)
+
+    def _feedback_locked(self, *, kind: str, **fields) -> dict[str, Any]:
+        project = self.repositories["project"].get(fields["project_id"])
+        task = self.repositories["task"].get(fields["task_id"])
+        if task.project_id != project.id:
+            raise ValueError("feedback Task does not belong to the selected Project")
         if kind == "success":
-            return _json(self.feedback_service.record_success(actor="user", **fields))
+            verified = (
+                task.status is TaskStatus.COMPLETED
+                and task.evaluation.get("passed") is True
+                and bool(fields["evidence"])
+            )
+            experience = self.feedback_service.record_success(
+                actor="user",
+                verification_status="passed" if verified else "unverified",
+                **fields,
+            )
+            output = _json(experience)
+            output["reflection"] = _json(
+                self.reflection_service.reflect_success(experience)
+            )
+            return output
         if kind == "error":
             severity = fields.pop("severity")
             fields["severity"] = (
@@ -272,17 +474,24 @@ class BrainApplication:
         )
 
     def health(self) -> dict[str, Any]:
-        return {
-            "status": "pending",
-            "detail": "Full Brain Health checks are scheduled for M10.",
-            "checks": [],
-        }
+        with self._mutation_lock:
+            return _json(self.health_service.report())
 
     def audit(self) -> list[dict[str, Any]]:
-        return _json(self.audit_repository.query())
+        with self._mutation_lock:
+            return _json(self.audit_repository.query())
 
     def inbox(self) -> list[dict[str, Any]]:
-        return _json(self.staging_store.list())
+        return [
+            *(
+                {"kind": "knowledge", "candidate": _json(item)}
+                for item in self.staging_store.list()
+            ),
+            *(
+                {"kind": "reflection", "candidate": _json(item)}
+                for item in self.reflection_store.list()
+            ),
+        ]
 
     def knowledge(self) -> list[dict[str, Any]]:
         return _json(self.repositories["knowledge"].list())
@@ -299,6 +508,67 @@ class BrainApplication:
             "canonical_storage": "files",
             "search_projection": "sqlite_fts5",
         }
+
+    def _run_operation(
+        self,
+        event: str,
+        fields: dict[str, Any],
+        action: Callable[[], ResultT],
+    ) -> ResultT:
+        correlation_id = f"runtime-{uuid4().hex}"
+        self._log_operational(
+            LogChannel.RUNTIME,
+            event,
+            {**fields, "state": "started"},
+            correlation_id=correlation_id,
+        )
+        try:
+            result = action()
+        except Exception as error:
+            failure = {
+                **fields,
+                "state": "failed",
+                "error_type": type(error).__name__,
+                "error": str(error),
+            }
+            self._log_operational(
+                LogChannel.RUNTIME,
+                event,
+                failure,
+                correlation_id=correlation_id,
+            )
+            self._log_operational(
+                LogChannel.ERROR,
+                event,
+                failure,
+                correlation_id=correlation_id,
+            )
+            raise
+        self._log_operational(
+            LogChannel.RUNTIME,
+            event,
+            {**fields, "state": "completed"},
+            correlation_id=correlation_id,
+        )
+        return result
+
+    def _log_operational(
+        self,
+        channel: LogChannel,
+        event: str,
+        fields: dict[str, Any],
+        *,
+        correlation_id: str,
+    ) -> None:
+        try:
+            self.operational_logger.log(
+                channel,
+                event,
+                fields,
+                correlation_id=correlation_id,
+            )
+        except Exception:
+            return
 
 
 def build_application(root: Path) -> BrainApplication:

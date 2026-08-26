@@ -1,0 +1,19 @@
+from __future__ import annotations
+
+from typing import Protocol
+
+from core.domain.reflection import ReflectionRecord
+
+
+class ReflectionStore(Protocol):
+    def put(self, record: ReflectionRecord) -> None: ...
+
+    def list(self) -> list[ReflectionRecord]: ...
+
+    def list_all(self) -> list[ReflectionRecord]: ...
+
+    def get(self, record_id: str) -> ReflectionRecord: ...
+
+    def save(self, record: ReflectionRecord) -> None: ...
+
+    def resolve(self, record: ReflectionRecord) -> None: ...

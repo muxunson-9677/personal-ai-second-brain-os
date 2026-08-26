@@ -86,6 +86,7 @@ def test_cli_commands_work_independently_with_stable_json(tmp_path: Path) -> Non
     assert invoke(tmp_path, "search", "relevance", "--json")[0]["object_type"] == "knowledge"
     assert invoke(tmp_path, "ask", "relevance", "--json")["status"] == "available"
     assert invoke(tmp_path, "capabilities", "--json") == []
-    assert invoke(tmp_path, "health", "--json")["status"] == "pending"
+    health = invoke(tmp_path, "health", "--json")
+    assert health["status"] == "healthy"
+    assert health["counts"]["staging_candidates"] == 0
     assert invoke(tmp_path, "project", "list", "--json")[0]["id"] == project_id
-

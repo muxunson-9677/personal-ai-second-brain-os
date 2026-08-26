@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from contextlib import nullcontext
 from typing import Generic, TypeVar
 
 from core.domain.common import DomainObject
@@ -19,6 +20,7 @@ class ProjectedRepository(Generic[ModelT]):
     ) -> None:
         self.canonical = canonical
         self.projection = projection
+        self.mutation_lock = getattr(canonical, "mutation_lock", None)
 
     def create(
         self,
@@ -28,14 +30,15 @@ class ProjectedRepository(Generic[ModelT]):
         reason: str,
         correlation_id: str | None = None,
     ) -> ModelT:
-        persisted = self.canonical.create(
-            item,
-            actor=actor,
-            reason=reason,
-            correlation_id=correlation_id,
-        )
-        self._project(persisted)
-        return persisted
+        with self.mutation_lock or nullcontext():
+            persisted = self.canonical.create(
+                item,
+                actor=actor,
+                reason=reason,
+                correlation_id=correlation_id,
+            )
+            self._project(persisted)
+            return persisted
 
     def get(self, object_id: str) -> ModelT:
         return self.canonical.get(object_id)
@@ -51,14 +54,15 @@ class ProjectedRepository(Generic[ModelT]):
         reason: str,
         correlation_id: str | None = None,
     ) -> ModelT:
-        persisted = self.canonical.update(
-            item,
-            actor=actor,
-            reason=reason,
-            correlation_id=correlation_id,
-        )
-        self._project(persisted)
-        return persisted
+        with self.mutation_lock or nullcontext():
+            persisted = self.canonical.update(
+                item,
+                actor=actor,
+                reason=reason,
+                correlation_id=correlation_id,
+            )
+            self._project(persisted)
+            return persisted
 
     def history(self, object_id: str) -> list[ModelT]:
         return self.canonical.history(object_id)
@@ -72,15 +76,16 @@ class ProjectedRepository(Generic[ModelT]):
         reason: str,
         correlation_id: str | None = None,
     ) -> ModelT:
-        persisted = self.canonical.restore(
-            object_id,
-            version,
-            actor=actor,
-            reason=reason,
-            correlation_id=correlation_id,
-        )
-        self._project(persisted)
-        return persisted
+        with self.mutation_lock or nullcontext():
+            persisted = self.canonical.restore(
+                object_id,
+                version,
+                actor=actor,
+                reason=reason,
+                correlation_id=correlation_id,
+            )
+            self._project(persisted)
+            return persisted
 
     def _project(self, item: ModelT) -> None:
         try:

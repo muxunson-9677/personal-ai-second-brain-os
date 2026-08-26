@@ -127,6 +127,7 @@ class FeedbackService:
         actual: str,
         lesson: str,
         evidence: list[str],
+        verification_status: str,
         actor: str,
     ) -> Experience:
         now = self.clock()
@@ -139,7 +140,9 @@ class FeedbackService:
             context=context,
             actual=actual,
             impact=Impact.LOW,
-            verification=VerificationRecord(status="passed", evidence=evidence),
+            verification=VerificationRecord(
+                status=verification_status, evidence=evidence
+            ),
             lessons=[lesson],
             sources=[task_id],
             status="active",

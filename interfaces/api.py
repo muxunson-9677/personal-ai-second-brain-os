@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 from pathlib import Path
 from typing import Literal
 
@@ -205,4 +206,4 @@ def create_api(data_root: Path) -> FastAPI:
 
 
 def default_api() -> FastAPI:
-    return create_api(Path.cwd())
+    return create_api(Path(os.environ.get("SECOND_BRAIN_ROOT", Path.cwd())))
