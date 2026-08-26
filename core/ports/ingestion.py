@@ -1,9 +1,12 @@
+from __future__ import annotations
+
 from pathlib import Path
 from typing import Any, Protocol
 
 from pydantic import Field, NonNegativeInt
 
 from core.domain.common import StrictModel
+from core.domain.curation import CurationRecord
 from core.domain.knowledge import Knowledge
 
 
@@ -53,6 +56,10 @@ class StagingStore(Protocol):
     def get(self, candidate_id: str) -> Knowledge: ...
 
     def list(self) -> list[Knowledge]: ...
+
+    def record_decision(self, record: CurationRecord, *, resolve: bool) -> None: ...
+
+    def decision_records(self) -> list[CurationRecord]: ...
 
 
 class URLFetcher(Protocol):

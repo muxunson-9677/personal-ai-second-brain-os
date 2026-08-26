@@ -1,3 +1,7 @@
+from __future__ import annotations
+
+import json
+import os
 from pathlib import Path
 
 from pydantic import TypeAdapter
@@ -5,6 +9,7 @@ from pydantic import TypeAdapter
 from adapters.storage.atomic import atomic_write_text
 from adapters.storage.serialization import deserialize_model, semantic_hash, serialize_model
 from core.domain.ids import KnowledgeId
+from core.domain.curation import CurationRecord
 from core.domain.knowledge import Knowledge, KnowledgeStatus
 
 _KNOWLEDGE_ID = TypeAdapter(KnowledgeId)
@@ -43,3 +48,33 @@ class FileStagingStore:
             ),
             key=lambda candidate: candidate.id,
         )
+
+    def record_decision(self, record: CurationRecord, *, resolve: bool) -> None:
+        self.directory.mkdir(parents=True, exist_ok=True)
+        journal = self.directory / "decisions.jsonl"
+        payload = json.dumps(
+            record.model_dump(mode="json"),
+            ensure_ascii=False,
+            separators=(",", ":"),
+            sort_keys=True,
+        )
+        with journal.open("a", encoding="utf-8", newline="") as stream:
+            stream.write(payload + "\n")
+            stream.flush()
+            os.fsync(stream.fileno())
+        if resolve:
+            source = self.directory / f"{record.candidate_id}.yaml"
+            if not source.exists():
+                raise FileNotFoundError(
+                    f"staged candidate not found: {record.candidate_id}"
+                )
+            destination = self.directory / "resolved" / source.name
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            os.replace(source, destination)
+
+    def decision_records(self) -> list[CurationRecord]:
+        journal = self.directory / "decisions.jsonl"
+        if not journal.exists():
+            return []
+        with journal.open("r", encoding="utf-8") as stream:
+            return [CurationRecord.model_validate_json(line) for line in stream]
