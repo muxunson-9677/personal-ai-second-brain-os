@@ -1,0 +1,27 @@
+[project]
+name = "personal-second-brain"
+version = "0.1.0"
+description = "Local-first, agent-neutral personal AI second brain"
+requires-python = ">=3.12"
+dependencies = [
+  "pydantic>=2.11,<3",
+  "PyYAML>=6.0.2,<7",
+]
+
+[dependency-groups]
+dev = [
+  "pytest>=8.4,<9",
+  "pytest-cov>=6,<8",
+]
+
+[tool.pytest.ini_options]
+addopts = "--strict-config --strict-markers"
+testpaths = ["tests"]
+pythonpath = ["."]
+
+[tool.coverage.run]
+branch = true
+source = ["core", "adapters"]
+
+[tool.uv]
+package = false
