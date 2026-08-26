@@ -8,6 +8,7 @@ from core.domain.experience import Decision, Experience
 from core.domain.knowledge import Knowledge
 from core.domain.project import Project, Task
 from core.domain.runtime import ContextPack, Job
+from core.domain.runtime import ToolDefinition
 from core.domain.source import Source
 
 T = TypeVar("T")
@@ -95,6 +96,10 @@ class ContextPackRepository(Repository[ContextPack], Protocol):
 
 
 class JobRepository(Repository[Job], Protocol):
+    pass
+
+
+class ToolRepository(Repository[ToolDefinition], Protocol):
     pass
 
 
