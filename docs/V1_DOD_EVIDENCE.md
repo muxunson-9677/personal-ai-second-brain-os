@@ -2,11 +2,11 @@
 
 Date: 2026-08-26
 Scope: `second_brain_master_spec.md` and `second_brain_codex_prompt.md`
-Milestone provenance: M0 `0114c339`, M1 `70d2b0e`, M2 `8da848f`, M3 `f3e7ea1`, M4 `ef15e35`, M5 `4167527`, M6 `d477d88`, M7 `1a5fe03`, M8 `1d41891`, M9 `a1f36b1`; M10 closeout commit pending this ledger's final verification.
+Milestone provenance: M0 `0114c339`, M1 `70d2b0e`, M2 `8da848f`, M3 `f3e7ea1`, M4 `ef15e35`, M5 `4167527`, M6 `d477d88`, M7 `1a5fe03`, M8 `1d41891`, M9 `a1f36b1`, M10 `28ad0a58331db142aa7884a72dfd279b4da80b3f`.
 
 ## Acceptance verdict
 
-Current unchanged-worktree evidence satisfies all 14 V1 conditions. The final V1 declaration remains gated on the independent re-review and M10 commit. The decisive requirement is proven by Golden B: an Error Experience creates a Rule, a cold restart occurs, a semantically similar later Task automatically receives that Rule in its ContextPack, and an unrelated Task does not.
+**V1 Definition of Done: PASS.** All 14 conditions are satisfied on the committed M10 tree. The final independent review reports `Critical: NONE`, `Important: NONE`, and `Ready to merge: Yes`. The decisive requirement is proven by Golden B: an Error Experience creates a Rule, a cold restart occurs, a semantically similar later Task automatically receives that Rule in its ContextPack, and an unrelated Task does not.
 
 ## Requirement-by-requirement evidence
 
@@ -83,6 +83,7 @@ Screenshots:
 - `mobile-home.png` — real initial Home at 390×844; prompt visible and no horizontal overflow.
 
 The self-contained run recorded zero unexpected browser console errors and zero unexpected failed responses. Its allowlist contains exactly one response: the deliberate missing-Project 404 used to verify the honest error state.
+The result JSON also records the tested Git commit and a SHA-256 digest of `git status --short`; the final post-closeout run is required to carry the current closeout commit and the empty-status digest.
 
 ## Explicit V1 boundaries
 

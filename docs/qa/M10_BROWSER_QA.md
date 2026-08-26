@@ -45,6 +45,7 @@ Reproduction: from `frontend`, run `npm run test:e2e`. The runner allocates dyna
 - Unexpected browser console errors: none.
 - Unexpected failed responses: none.
 - Expected allowlist: exactly one intentional 404 whose URL is `/api/projects/missing%20project`.
+- The result JSON embeds `provenance.gitCommit` and `provenance.gitStatusDigest` so the final browser run is bound to the committed clean tree.
 
 ## Source-to-screen evidence
 
